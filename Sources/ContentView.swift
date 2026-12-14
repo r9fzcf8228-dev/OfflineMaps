@@ -42,10 +42,8 @@ enum ActiveSheet: Identifiable {
     case goTo
     case navTarget
     case offlineMaps
-    case export
-    case search // ✅ جديد
     case editPoint(MapPoint, Bool)
-    case editShape(MapShape)
+    case areaInfo(AreaInfo)
 
     var id: String {
         switch self {
@@ -53,10 +51,8 @@ enum ActiveSheet: Identifiable {
         case .goTo: return "goto"
         case .navTarget: return "navtarget"
         case .offlineMaps: return "offline"
-        case .export: return "export"
-        case .search: return "search"
-        case .editShape(let sh): return "shape-" + sh.id.uuidString
         case .editPoint(let p, _): return "edit-" + p.id.uuidString
+        case .areaInfo(let info): return info.id.uuidString
         }
     }
 }
@@ -67,7 +63,6 @@ struct ContentView: View {
     @StateObject private var navigator = Navigator()
     @StateObject private var net = NetworkMonitor()
     @StateObject private var downloader = TileDownloader()
-    @StateObject private var tracker = TrackRecorder() // ✅ جديد
 
     @State private var stage: Stage = .splash
     @State private var overlay: MKTileOverlay?
@@ -84,19 +79,12 @@ struct ContentView: View {
     @State private var showTracks = true
     @State private var hybrid = false
     @State private var showCrosshair = true
-    @State private var clusterPoints = true
-    @State private var navFollowing = true
     @State private var center: CLLocationCoordinate2D?
 
     @State private var editMode = false
     @State private var pathMode = false
     @State private var followRoads = false
     @State private var pathInfo = PathInfo()
-    @State private var rotationLocked = false
-    @State private var showClearConfirm = false
-    @State private var copyToast: String? = nil
-    
-    @AppStorage("nightMode") private var nightMode = false
 
     var body: some View {
         ZStack {
@@ -123,26 +111,9 @@ struct ContentView: View {
         .alert(message, isPresented: $showMessage) {
             Button("OK", role: .cancel) {}
         }
-        .alert("مسح كل البيانات؟", isPresented: $showClearConfirm) {
-            Button("مسح الكل", role: .destructive) {
-                controller.clearPath()
-                navigator.stop()
-                store.clearAll()
-                goHome()
-                showBanner("تم مسح كل البيانات")
-            }
-            Button("إلغاء", role: .cancel) {}
-        } message: {
-            Text("سيتم حذف كل النقاط والأشكال والمسارات نهائياً. لا يمكن التراجع.")
-        }
         .onAppear {
             reload()
             loadActiveBase()
-            // ✅ ربط تسجيل المسار بحفظه في قاعدة البيانات
-            tracker.onSave = { name, coords, dist in
-                store.addShape(kind: "track", name: name, color: "magenta", coords: coords)
-                self.say("تم حفظ المسار: \(Coords.formatDistance(dist))")
-            }
         }
     }
 
@@ -165,8 +136,7 @@ struct ContentView: View {
                      }
                  },
                  onImport: { sheet = .importer },
-                 onOpenFile: { url in open(url) },
-                 onExport: { sheet = .export })
+                 onOpenFile: { url in open(url) })
     }
 
     @ViewBuilder
@@ -205,28 +175,12 @@ struct ContentView: View {
                                  reload()
                                  setActiveBase(name)
                              })
-        case .export:
-            ExportSheet(points: store.points,
-                        shapes: store.shapes,
-                        backup: { store.backupData() })
-        case .search: // ✅ شاشة البحث
-            SearchSheet(points: store.points, shapes: store.shapes) { p in
-                controller.goTo(p.coordinate)
-            } onSelectShape: { s in
-                if let f = s.coords.first { controller.goTo(f) }
-            } onGoToCoord: { c in
-                controller.goTo(c)
-            } onAddPoint: { c in
-                newPoint(at: c)
-            }
-        case .editShape(let sh):
-            ShapeEditor(shape: sh,
-                        onSave: { ns in store.updateShape(ns) },
-                        onDelete: { store.deleteShape(sh.id) })
         case .editPoint(let p, let isNew):
             PointEditor(point: p, isNew: isNew,
                         onSave: { np in store.upsert(np) },
                         onDelete: deleter(p, isNew))
+        case .areaInfo(let info):
+            AreaInfoSheet(info: info)
         }
     }
 
@@ -245,90 +199,44 @@ struct ContentView: View {
                            showAreas: showAreas,
                            showLines: showLines,
                            showTracks: showTracks,
-                           clusterPoints: clusterPoints,
                            mapType: hybrid ? .hybrid : .standard,
                            editMode: editMode,
                            pathMode: pathMode,
                            followRoads: followRoads,
                            navRoute: navigator.routeCoords,
                            navRevision: navigator.routeRevision,
-                           navProgress: navigator.progressIndex,
                            navTarget: navigator.active ? navigator.target : nil,
                            navRoad: navigator.roadMode,
                            navActive: navigator.active,
-                           navFollow: navFollowing,
-                           navNear: navigator.roadMode && navigator.stepDistance < 180,
-                           rotationLocked: rotationLocked,
                            controller: controller,
-                           onCenter: { c in
-                               if !navigator.active { center = c }
-                           },
+                           onCenter: { c in center = c },
                            onEditPoint: { id in openEditor(id) },
-                           onMovePoint: { id, c in
-                               store.move(id, to: c)
-                               Haptics.success()
-                           },
+                           onMovePoint: { id, c in store.move(id, to: c) },
                            onLongPress: { c in newPoint(at: c) },
                            onPath: { info in pathInfo = info },
                            onPathMessage: { m in say(m) },
-                           onFollowChange: { f in navFollowing = f },
-                           onEditShape: { id in openShapeEditor(id) })
+                           onAreaTap: { shape in
+                               let info = AreaCalc.info(name: shape.name,
+                                                        coords: shape.coords)
+                               sheet = .areaInfo(info)
+                           })
                 .ignoresSafeArea()
-            
-            if nightMode {
-                Color.red.opacity(0.4)
-                    .blendMode(.multiply)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            }
-            
-            if showCrosshair && !navigator.active {
+            if showCrosshair {
                 crosshair
-            }
-            if let toast = copyToast {
-                VStack {
-                    Spacer()
-                    Text(toast)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .glass(16)
-                        .padding(.bottom, 130)
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity.combined(with: .scale))
-            }
-            // ✅ إشعار تسجيل المسار
-            if tracker.isRecording {
-                VStack {
-                    HStack {
-                        Circle().fill(Color.red).frame(width: 10, height: 10)
-                        Text("جاري التسجيل: \(Coords.formatDistance(tracker.distance))")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .glass(20)
-                    .padding(.top, 100)
-                    Spacer()
-                }
             }
         }
         .overlay(alignment: .top) { topBar }
         .safeAreaInset(edge: .bottom) { bottomPanel }
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: copyToast)
     }
 
     private var crosshair: some View {
         ZStack {
             Circle()
-                .stroke(nightMode ? Color.green.opacity(0.6) : Color.red.opacity(0.6), lineWidth: 1.5)
+                .stroke(Color.red.opacity(0.6), lineWidth: 1.5)
                 .frame(width: 26, height: 26)
             Image(systemName: "plus")
                 .font(.system(size: 30, weight: .ultraLight))
-                .foregroundColor(nightMode ? .green : .red)
+                .foregroundColor(.red)
         }
         .allowsHitTesting(false)
     }
@@ -356,32 +264,18 @@ struct ContentView: View {
             Divider()
             Toggle("قمر صناعي", isOn: $hybrid)
             Toggle("الإحداثيات", isOn: $showCrosshair)
-            Toggle("تجميع النقاط القريبة", isOn: $clusterPoints)
-            Toggle("قفل الشمال أعلى", isOn: Binding(
-                get: { rotationLocked },
-                set: { newVal in
-                    rotationLocked = newVal
-                    if newVal { controller.resetHeading() }
-                }
-            ))
-            Toggle("الرؤية الليلية (NVG)", isOn: $nightMode)
-            Divider()
-            // ✅ أزرار تسجيل المسار
-            if tracker.isRecording {
-                Button("إيقاف وحفظ تسجيل المسار", role: .destructive) { tracker.stop() }
-            } else {
-                Button("تسجيل مسار الحركة (Breadcrumb)") { tracker.start() }
-            }
             Divider()
             Button("الخرائط دون إنترنت") { sheet = .offlineMaps }
-            Button("تصدير ومشاركة") { sheet = .export }
             Button("استيراد ملف") { sheet = .importer }
             Button("تكبير على البيانات") {
                 controller.needsFit = true
                 store.changed()
             }
             Button("مسح كل البيانات", role: .destructive) {
-                showClearConfirm = true
+                controller.clearPath()
+                navigator.stop()
+                store.clearAll()
+                goHome()
             }
         } label: {
             Image(systemName: "line.3.horizontal.decrease")
@@ -393,73 +287,29 @@ struct ContentView: View {
     }
 
     private func hudCapsule(_ c: CLLocationCoordinate2D) -> some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("UTM  " + Coords.utmString(c))
-                Text("MGRS " + Coords.mgrsString(c))
-                Text(Coords.ddString(c))
-                if let alt = controller.userAltitude, let acc = controller.userAccuracy {
-                    HStack(spacing: 8) {
-                        Text("↑ " + Coords.formatAltitude(alt))
-                        Text("◎ " + Coords.formatAccuracy(acc))
-                    }
-                    .foregroundColor(.white.opacity(0.65))
-                }
-            }
-            .font(.system(size: 11, design: .monospaced))
-            .foregroundColor(.white)
-
-            VStack(spacing: 4) {
-                Button { copy(c, mgrs: true) } label: {
-                    Text("MGRS")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(Theme.accent)
-                        .frame(width: 44, height: 18)
-                        .background(Theme.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                }
-                Button { copy(c, mgrs: false) } label: {
-                    Text("DD")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(Theme.accent)
-                        .frame(width: 44, height: 18)
-                        .background(Theme.accent.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-                }
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            Text("UTM  " + Coords.utmString(c))
+            Text("MGRS " + Coords.mgrsString(c))
+            Text(Coords.ddString(c))
         }
+        .font(.system(size: 11, design: .monospaced))
+        .foregroundColor(.white)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .glass(12)
-    }
-
-    private func copy(_ c: CLLocationCoordinate2D, mgrs: Bool) {
-        UIPasteboard.general.string = mgrs ? Coords.mgrsString(c) : Coords.ddString(c)
-        Haptics.success()
-        withAnimation { copyToast = mgrs ? "تم نسخ MGRS" : "تم نسخ DD" }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            withAnimation { copyToast = nil }
-        }
     }
 
     private var topBar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
                 roundButton("chevron.backward") { goHome() }
-                // ✅ زر البحث الشامل
-                roundButton("magnifyingglass") { sheet = .search }
-                
-                if showCrosshair && !navigator.active, let c = center {
+                if showCrosshair, let c = center {
                     hudCapsule(c)
                 }
                 Spacer(minLength: 0)
                 mapMenu
             }
             .padding(.horizontal, 12)
-
-            if navigator.active {
-                NavBanner(nav: navigator)
-                    .padding(.horizontal, 12)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
 
             if let b = banner {
                 Text(b)
@@ -487,31 +337,22 @@ struct ContentView: View {
             }
         }
         .padding(.top, 4)
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: navigator.active)
     }
 
     private var bottomPanel: some View {
         VStack(spacing: 8) {
             if navigator.active {
-                NavBottomBar(nav: navigator,
-                             following: navFollowing,
-                             onRecenter: {
-                                 navFollowing = true
-                                 controller.recenterNow()
-                             },
-                             onStop: {
-                                 withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                                     navigator.stop()
-                                 }
-                             })
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else {
-                if pathMode || pathInfo.count > 0 {
-                    pathPanel
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                NavHUD(nav: navigator, online: net.online) {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                        navigator.stop()
+                    }
                 }
-                toolbar
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if pathMode || pathInfo.count > 0 {
+                pathPanel
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            toolbar
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 4)
@@ -547,9 +388,6 @@ struct ContentView: View {
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
                     editMode.toggle()
                     if editMode { pathMode = false }
-                }
-                if editMode {
-                    showBanner("اسحب النقاط لتحريكها، واضغط منطقة أو خطاً لتلوينه وتعديله")
                 }
             }
             toolButton("arrow.down.circle.fill", "تنزيل", false) {
@@ -594,9 +432,8 @@ struct ContentView: View {
         if pathInfo.count < 2 { return "اضغط على الخريطة لإضافة نقاط" }
         let deg = String(format: "%.1f", pathInfo.bearing)
         let mil = Coords.mils(pathInfo.bearing)
-        let backDeg = String(format: "%.1f", Coords.backBearing(pathInfo.bearing))
         let leg = Coords.formatDistance(pathInfo.lastLeg)
-        return "آخر مقطع: \(leg)  •  اتجاه: \(deg)° / \(mil) mil  •  عكسي: \(backDeg)°"
+        return "آخر مقطع: \(leg)  |  الاتجاه: \(deg)° / \(mil) mil"
     }
 
     private var pathPanel: some View {
@@ -609,14 +446,6 @@ struct ContentView: View {
             Text(pathLine2)
                 .font(.system(size: 13))
                 .foregroundColor(Color.white.opacity(0.8))
-            if pathInfo.count >= 3 {
-                let cs = controller.pathCoords()
-                let area = Coords.polygonArea(cs)
-                let perim = Coords.polygonPerimeter(cs)
-                Text("مساحة: \(Coords.formatArea(area))  •  محيط: \(Coords.formatPerimeter(perim))")
-                    .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.72))
-            }
             if pathInfo.busy {
                 Text("جاري حساب الطريق...")
                     .font(.system(size: 12))
@@ -630,19 +459,20 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                 Button("مسح") { controller.clearPath() }
                     .buttonStyle(.bordered)
-                Menu {
-                    Button("حفظ كمسار") { saveRoute() }
-                    Button("حفظ كمنطقة مظللة (قاطع)") { saveShape("area") }
-                    Button("حفظ كخط حدود") { saveShape("line") }
+                Button("حفظ كمسار") { saveRoute() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Theme.accent)
+                    .disabled(pathInfo.count < 2)
+            }
+            if pathInfo.count >= 3 {
+                Button {
+                    saveArea()
                 } label: {
-                    Text("حفظ")
-                        .font(.system(size: 15, weight: .bold))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 7)
-                        .background(Theme.accent, in: Capsule())
-                        .foregroundColor(.black)
+                    Label("حفظ كمنطقة", systemImage: "square.dashed")
+                        .frame(maxWidth: .infinity)
                 }
-                .disabled(pathInfo.count < 2)
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
             }
         }
         .padding(14)
@@ -680,7 +510,6 @@ struct ContentView: View {
     private func startNav(_ c: CLLocationCoordinate2D, _ name: String) {
         pathMode = false
         editMode = false
-        navFollowing = true
         navigator.start(to: c, name: name, online: net.online)
         Haptics.success()
     }
@@ -697,32 +526,6 @@ struct ContentView: View {
         sheet = .editPoint(p, true)
     }
 
-    func openShapeEditor(_ id: UUID) {
-        if let sh = store.shapes.first(where: { $0.id == id }) {
-            Haptics.tap()
-            sheet = .editShape(sh)
-        }
-    }
-
-    func saveShape(_ kind: String) {
-        let cs = controller.pathCoords()
-        let need = (kind == "area") ? 3 : 2
-        if cs.count < need { return }
-        var color = "blue"
-        var title = "مسار"
-        if kind == "area" {
-            color = "yellow"
-            title = "منطقة"
-        } else if kind == "line" {
-            color = "black"
-            title = "حدود"
-        }
-        let n = store.shapes.filter { $0.kind == kind }.count + 1
-        store.addShape(kind: kind, name: "\(title) \(n)", color: color, coords: cs)
-        controller.clearPath()
-        say("تم الحفظ. لتلوينه: فعّل «تعديل» ثم اضغط عليه")
-    }
-
     func openEditor(_ id: UUID) {
         if let p = store.points.first(where: { $0.id == id }) {
             sheet = .editPoint(p, false)
@@ -737,6 +540,19 @@ struct ContentView: View {
         store.addRoute(name: "مسار \(n)", coords: cs)
         controller.clearPath()
         say("تم حفظ المسار: " + Coords.formatDistance(len))
+    }
+
+    func saveArea() {
+        let cs = controller.pathCoords()
+        if cs.count < 3 { return }
+        let n = store.shapes.filter { $0.kind == "area" }.count + 1
+        let name = "منطقة \(n)"
+        store.addArea(name: name, coords: cs)
+        let info = AreaCalc.info(name: name, coords: cs)
+        controller.clearPath()
+        pathMode = false
+        sheet = .areaInfo(info)
+        Haptics.success()
     }
 
     func loadActiveBase() {
@@ -771,10 +587,6 @@ struct ContentView: View {
             }
             try FileManager.default.copyItem(at: url, to: dest)
             reload()
-            if ext == "json" {
-                importBackup(dest)
-                return
-            }
             if ext == "mbtiles" {
                 setActiveBase(url.lastPathComponent)
                 say("تم استيراد الخريطة وتفعيلها: \(url.lastPathComponent)")
@@ -788,16 +600,6 @@ struct ContentView: View {
                 say("فشل النسخ: \(error.localizedDescription)")
             }
         }
-    }
-
-    func importBackup(_ url: URL) {
-        guard let d = try? Data(contentsOf: url), let r = store.mergeBackup(d) else {
-            say("الملف ليس نسخة احتياطية صالحة")
-            return
-        }
-        try? FileManager.default.removeItem(at: url)
-        controller.needsFit = true
-        say("تم استيراد \(r.0) نقطة و\(r.1) شكل")
     }
 
     func loadLDK(_ url: URL) {
