@@ -135,8 +135,9 @@ struct ContentView: View {
                          sheet = .navTarget
                      }
                  },
-                 onImport: { sheet = .importer },
-                 onOpenFile: { url in open(url) })
+                                  onImport: { sheet = .importer },
+                 onOpenFile: { url in open(url) },
+                 onExport: {})
     }
 
     @ViewBuilder
