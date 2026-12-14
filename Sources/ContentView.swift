@@ -117,6 +117,8 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - الشاشة الرئيسية
+
     private var homeScreen: some View {
         HomeView(pointsCount: store.points.count,
                  areasCount: store.shapes.filter { $0.kind == "area" }.count,
@@ -135,10 +137,12 @@ struct ContentView: View {
                          sheet = .navTarget
                      }
                  },
-                                  onImport: { sheet = .importer },
-                 onOpenFile: { url in open(url) },
-                 onExport: {})
+                 onImport: { sheet = .importer },
+                 onExport: {},
+                 onOpenFile: { url in open(url) })
     }
+
+    // MARK: - النوافذ
 
     @ViewBuilder
     private func sheetContent(_ s: ActiveSheet) -> some View {
@@ -189,6 +193,8 @@ struct ContentView: View {
         if isNew { return nil }
         return { store.deletePoint(p.id) }
     }
+
+    // MARK: - شاشة الخريطة
 
     private var mapStage: some View {
         ZStack {
@@ -340,15 +346,45 @@ struct ContentView: View {
         .padding(.top, 4)
     }
 
+    // MARK: - الأسفل
+
+    private var navSimpleBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "location.north.circle.fill")
+                .font(.title2)
+                .foregroundColor(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("الملاحة فعّالة")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(.white)
+                Text("المتابعة على الخريطة")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.7))
+            }
+            Spacer()
+            Button {
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                    navigator.stop()
+                }
+            } label: {
+                Text("إيقاف")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.red.opacity(0.85),
+                                in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .padding(12)
+        .glass(20)
+    }
+
     private var bottomPanel: some View {
         VStack(spacing: 8) {
             if navigator.active {
-                NavHUD(nav: navigator, online: net.online) {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        navigator.stop()
-                    }
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                navSimpleBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if pathMode || pathInfo.count > 0 {
                 pathPanel
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -481,6 +517,8 @@ struct ContentView: View {
         .glass(22)
     }
 
+    // MARK: - الإجراءات
+
     private func openMap() {
         controller.needsFit = true
         withAnimation(.easeInOut(duration: 0.5)) {
@@ -544,17 +582,19 @@ struct ContentView: View {
     }
 
     func saveArea() {
-    let cs = controller.pathCoords()
-    if cs.count < 3 { return }
-    let n = store.shapes.filter { $0.kind == "area" }.count + 1
-    let name = "منطقة \(n)"
-    store.addShape(kind: "area", name: name, color: "orange", coords: cs)
-    let info = AreaCalc.info(name: name, coords: cs)
-    controller.clearPath()
-    pathMode = false
-    sheet = .areaInfo(info)
-    Haptics.success()
-}
+        let cs = controller.pathCoords()
+        if cs.count < 3 { return }
+        let n = store.shapes.filter { $0.kind == "area" }.count + 1
+        let name = "منطقة \(n)"
+        store.addShape(kind: "area", name: name, color: "orange", coords: cs)
+        let info = AreaCalc.info(name: name, coords: cs)
+        controller.clearPath()
+        pathMode = false
+        sheet = .areaInfo(info)
+        Haptics.success()
+    }
+
+    // MARK: - الخرائط والملفات
 
     func loadActiveBase() {
         guard let name = UserDefaults.standard.string(forKey: "activeBase") else { return }
