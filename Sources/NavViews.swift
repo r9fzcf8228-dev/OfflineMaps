@@ -283,3 +283,18 @@ struct NavBottomBar: View {
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: following)
     }
 }
+struct NavHUD: View {
+    @ObservedObject var nav: Navigator
+    let online: Bool
+    let onStop: () -> Void
+
+    var body: some View {
+        VStack(spacing: 8) {
+            NavBanner(nav: nav)
+            NavBottomBar(nav: nav,
+                         following: false,
+                         onRecenter: {},
+                         onStop: onStop)
+        }
+    }
+}
