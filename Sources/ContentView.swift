@@ -543,17 +543,17 @@ struct ContentView: View {
     }
 
     func saveArea() {
-        let cs = controller.pathCoords()
-        if cs.count < 3 { return }
-        let n = store.shapes.filter { $0.kind == "area" }.count + 1
-        let name = "منطقة \(n)"
-        store.addArea(name: name, coords: cs)
-        let info = AreaCalc.info(name: name, coords: cs)
-        controller.clearPath()
-        pathMode = false
-        sheet = .areaInfo(info)
-        Haptics.success()
-    }
+    let cs = controller.pathCoords()
+    if cs.count < 3 { return }
+    let n = store.shapes.filter { $0.kind == "area" }.count + 1
+    let name = "منطقة \(n)"
+    store.addShape(kind: "area", name: name, color: "orange", coords: cs)
+    let info = AreaCalc.info(name: name, coords: cs)
+    controller.clearPath()
+    pathMode = false
+    sheet = .areaInfo(info)
+    Haptics.success()
+}
 
     func loadActiveBase() {
         guard let name = UserDefaults.standard.string(forKey: "activeBase") else { return }
