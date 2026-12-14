@@ -138,8 +138,8 @@ struct ContentView: View {
                      }
                  },
                  onImport: { sheet = .importer },
-                 onExport: {},
-                 onOpenFile: { url in open(url) })
+                 onOpenFile: { url in open(url) },
+                 onExport: {})
     }
 
     // MARK: - النوافذ
